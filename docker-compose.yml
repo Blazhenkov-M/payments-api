@@ -1,0 +1,109 @@
+# Дефолты для локального запуска: внешний .env-файл не требуется. Смена значений — правки в этом файле.
+x-app-env: &app-env
+  PYTHONUNBUFFERED: "1"
+  API_KEY: "test-api-key"
+  DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres:5432/payments"
+  RABBITMQ_URL: "amqp://guest:guest@rabbitmq:5672/"
+  OUTBOX_BATCH_SIZE: "100"
+  OUTBOX_POLL_INTERVAL_SECONDS: "5"
+  OUTBOX_MAX_PUBLISH_ATTEMPTS: "5"
+  WEBHOOK_TIMEOUT_SECONDS: "10"
+  WEBHOOK_MAX_ATTEMPTS: "3"
+  WEBHOOK_BACKOFF_BASE_SECONDS: "2"
+  WEBHOOK_DLQ_QUEUE: "webhooks.dlq"
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d payments"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - payments-network
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - payments-network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - payments-network
+
+  consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command:
+      [
+        "sh",
+        "-c",
+        "alembic upgrade head && exec python3 -m app.workers.consumer",
+      ]
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - payments-network
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  payments-network:
+    driver: bridge
